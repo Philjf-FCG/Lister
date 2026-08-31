@@ -1,0 +1,93 @@
+// Fills the Vinted "new item" form from a Lister listing. NEVER clicks the final
+// "Upload"/"Post" button - only fills fields and, if present, clicks an explicit
+// "save as draft" control. Vinted's DOM changes over time; adjust SELECTORS below
+// if fields stop being found (check the console for warnings).
+const SELECTORS = {
+  title: 'input[name="title"], input[data-testid="title-input"]',
+  description: 'textarea[name="description"], textarea[data-testid="description-input"]',
+  price: 'input[name="price"], input[data-testid="price-input"]',
+  saveDraftButton: 'button[data-testid="save-draft-button"]',
+  // Deliberately NOT targeting the publish/upload button - we never click it.
+};
+
+const FORBIDDEN_BUTTON_TEXT = /\b(upload|publish|post item|list it)\b/i;
+
+function setNativeValue(el, value) {
+  const proto = Object.getPrototypeOf(el);
+  const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
+  setter ? setter.call(el, value) : (el.value = value);
+  el.dispatchEvent(new Event("input", { bubbles: true }));
+  el.dispatchEvent(new Event("change", { bubbles: true }));
+}
+
+function showBanner(text) {
+  const banner = document.createElement("div");
+  banner.textContent = text;
+  Object.assign(banner.style, {
+    position: "fixed", top: "10px", right: "10px", zIndex: 999999,
+    background: "#2f855a", color: "white", padding: "10px 14px",
+    borderRadius: "6px", fontFamily: "sans-serif", fontSize: "13px",
+    boxShadow: "0 2px 8px rgba(0,0,0,0.2)", maxWidth: "320px",
+  });
+  document.body.appendChild(banner);
+  setTimeout(() => banner.remove(), 8000);
+}
+
+function waitForElement(selector, timeoutMs = 15000) {
+  return new Promise((resolve, reject) => {
+    const existing = document.querySelector(selector);
+    if (existing) return resolve(existing);
+    const observer = new MutationObserver(() => {
+      const el = document.querySelector(selector);
+      if (el) {
+        observer.disconnect();
+        resolve(el);
+      }
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+    setTimeout(() => {
+      observer.disconnect();
+      reject(new Error(`Timed out waiting for ${selector}`));
+    }, timeoutMs);
+  });
+}
+
+async function fillFromPendingListing() {
+  const key = "lister_pending_vinted";
+  const stored = await chrome.storage.local.get(key);
+  const listing = stored[key];
+  if (!listing) return;
+
+  try {
+    const titleEl = await waitForElement(SELECTORS.title);
+    setNativeValue(titleEl, listing.title ?? "");
+
+    const descEl = await waitForElement(SELECTORS.description);
+    setNativeValue(descEl, listing.description ?? "");
+
+    if (listing.price) {
+      try {
+        const priceEl = await waitForElement(SELECTORS.price, 5000);
+        setNativeValue(priceEl, listing.price);
+      } catch {
+        console.warn("[Lister] price field not found, skipping");
+      }
+    }
+
+    showBanner("Lister filled the title/description/price. Review and save as draft yourself.");
+
+    const draftBtn = document.querySelector(SELECTORS.saveDraftButton);
+    if (draftBtn && !FORBIDDEN_BUTTON_TEXT.test(draftBtn.textContent || "")) {
+      draftBtn.click();
+      chrome.runtime.sendMessage({ type: "LISTER_MARK_POSTED", id: listing.id });
+      showBanner("Saved as draft on Vinted.");
+    }
+  } catch (err) {
+    console.warn("[Lister] Could not fill Vinted form:", err);
+    showBanner("Lister couldn't find the Vinted form fields - selectors may need updating.");
+  } finally {
+    await chrome.storage.local.remove(key);
+  }
+}
+
+fillFromPendingListing();

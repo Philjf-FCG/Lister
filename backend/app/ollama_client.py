@@ -1,0 +1,79 @@
+"""Client for the Ollama vision model that writes the actual listing copy."""
+import base64
+import json
+from pathlib import Path
+
+import httpx
+
+from app.config import get_settings
+
+_SYSTEM_PROMPT = """You are a witty second-hand fashion/goods copywriter. You look at a photo of an
+item someone wants to sell and write a description that is:
+ - Detailed and accurate about what you can actually see (colour, material look, condition, wear,
+   brand/logo if visible, size labels if visible, notable features).
+ - Genuinely funny/charming in tone, but never at the expense of clarity - a buyer must still be
+   able to tell exactly what the item is and its condition after reading it.
+ - Well structured: a strong opening line, a short body, and a closing line encouraging a sale.
+ - Honest about flaws (pilling, stains, scuffs) if visible - dry humour about flaws builds trust.
+ - Tailored to the target marketplace tone: Vinted skews casual/chatty; eBay skews slightly more
+   informative/structured but can still have personality.
+
+Always respond with STRICT JSON matching this schema, no markdown fences, no commentary:
+{
+  "title": "short punchy listing title, <= 80 chars",
+  "description": "the full humorous description, 3-6 short paragraphs",
+  "condition": "one of: New with tags, New without tags, Very good, Good, Fair",
+  "suggested_price_gbp": "a single number as a string, your best estimate, e.g. \\"12\\"",
+  "tags": "comma separated search keywords a buyer might use"
+}
+"""
+
+
+def _encode_image(path_or_bytes: str | bytes) -> str:
+    if isinstance(path_or_bytes, (bytes, bytearray)):
+        data = bytes(path_or_bytes)
+    else:
+        data = Path(path_or_bytes).read_bytes()
+    return base64.b64encode(data).decode("ascii")
+
+
+def generate_listing_copy(
+    images: list[str | bytes],
+    platform: str,
+    item_hint: str | None = None,
+    condition_hint: str | None = None,
+    price_hint: str | None = None,
+) -> dict:
+    settings = get_settings()
+
+    user_prompt = f"Target marketplace: {platform}.\n"
+    if len(images) > 1:
+        user_prompt += f"You're given {len(images)} photos of the same item from different angles/details.\n"
+    if item_hint:
+        user_prompt += f"Seller notes about the item: {item_hint}\n"
+    if condition_hint:
+        user_prompt += f"Seller-stated condition: {condition_hint}\n"
+    if price_hint:
+        user_prompt += f"Seller's rough price idea (GBP): {price_hint}\n"
+    user_prompt += "Write the listing now, following the JSON schema exactly."
+
+    payload = {
+        "model": settings.ollama_vision_model,
+        "messages": [
+            {"role": "system", "content": _SYSTEM_PROMPT},
+            {"role": "user", "content": user_prompt, "images": [_encode_image(img) for img in images]},
+        ],
+        "stream": False,
+        "format": "json",
+    }
+
+    with httpx.Client(timeout=180) as client:
+        resp = client.post(f"{settings.ollama_base_url}/api/chat", json=payload)
+        resp.raise_for_status()
+        data = resp.json()
+
+    content = data.get("message", {}).get("content", "{}")
+    try:
+        return json.loads(content)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(f"Ollama did not return valid JSON: {content!r}") from exc
