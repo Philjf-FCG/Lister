@@ -52,4 +52,32 @@ async function openAndFill(listing) {
   }
 }
 
+async function syncVintedListings() {
+  const statusEl = document.getElementById("sync-status");
+  statusEl.textContent = "Scanning current tab...";
+  try {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (!tab?.url?.includes("vinted.")) {
+      statusEl.textContent = "Open your Vinted listings page in this tab first (e.g. your profile's 'For sale' tab).";
+      return;
+    }
+    const response = await chrome.tabs.sendMessage(tab.id, { type: "LISTER_SCRAPE_VINTED" });
+    const items = response?.items ?? [];
+    if (!items.length) {
+      statusEl.textContent = "Found 0 items on this page - make sure you're on a page showing your listings.";
+      return;
+    }
+    const res = await fetch(`${LISTER_API_BASE}/sync/vinted/items`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(items),
+    });
+    if (!res.ok) throw new Error(`backend returned ${res.status}: ${await res.text()}`);
+    statusEl.textContent = `Sent ${items.length} item(s) to Lister. Check the web UI's sync section.`;
+  } catch (err) {
+    statusEl.textContent = `Couldn't sync: ${err.message || err}`;
+  }
+}
+
+document.getElementById("sync-vinted-btn").addEventListener("click", syncVintedListings);
 loadReadyListings();

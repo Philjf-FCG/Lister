@@ -135,3 +135,33 @@ async function fillFromPendingListing() {
 }
 
 fillFromPendingListing();
+
+// --- Scraping the user's own Vinted listings page (for the Vinted<->eBay sync
+// feature) - triggered on-demand from the popup, not run automatically. Vinted's
+// DOM changes over time; adjust these heuristics if scraping stops finding items.
+function scrapeVintedListings() {
+  const seen = new Set();
+  const items = [];
+  document.querySelectorAll('a[href*="/items/"]').forEach((anchor) => {
+    const href = anchor.href;
+    if (seen.has(href) || !/\/items\/\d+/.test(href)) return;
+    seen.add(href);
+    const container = anchor.closest("li, article, div[class*='feed-grid']") || anchor;
+    const img = container.querySelector("img");
+    const photo_url = img?.src || img?.getAttribute("data-src") || null;
+    const title =
+      img?.alt || anchor.getAttribute("title") || anchor.textContent.trim().slice(0, 120) || "Untitled Vinted item";
+    const priceMatch = (container.textContent || "").match(/[£$€]\s?\d+[.,]?\d*/);
+    const price = priceMatch ? priceMatch[0].replace(/[£$€]\s?/, "") : null;
+    items.push({ url: href, title, price, photo_url });
+  });
+  return items;
+}
+
+chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+  if (message?.type === "LISTER_SCRAPE_VINTED") {
+    sendResponse({ items: scrapeVintedListings() });
+    return true;
+  }
+  return false;
+});

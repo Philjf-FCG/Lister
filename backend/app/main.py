@@ -8,7 +8,7 @@ from starlette.requests import Request
 
 from app.config import get_settings
 from app.db import init_db
-from app.routers import auth, ebay, ebay_auth, listings, photos
+from app.routers import auth, ebay, ebay_auth, listings, photos, sync
 
 _APP_DIR = Path(__file__).parent
 
@@ -27,6 +27,7 @@ app.include_router(listings.router)
 app.include_router(auth.router)
 app.include_router(ebay_auth.router)
 app.include_router(ebay.router)
+app.include_router(sync.router)
 
 app.mount("/static", StaticFiles(directory=str(_APP_DIR / "static")), name="static")
 templates = Jinja2Templates(directory=str(_APP_DIR / "templates"))

@@ -22,6 +22,16 @@ CREATE TABLE IF NOT EXISTS listings (
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
+
+CREATE TABLE IF NOT EXISTS vinted_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    url TEXT NOT NULL UNIQUE,      -- Vinted item URL, used as the natural dedupe key
+    title TEXT NOT NULL,
+    price TEXT,
+    photo_url TEXT,                -- public Vinted CDN URL, fetchable without auth
+    imported_listing_id INTEGER,   -- set once turned into a Lister listing via /sync/import
+    scraped_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
 """
 
 

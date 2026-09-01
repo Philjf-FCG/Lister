@@ -5,7 +5,7 @@ from pydantic import BaseModel
 
 
 Platform = Literal["vinted", "ebay"]
-Source = Literal["local", "google_photos"]
+Source = Literal["local", "google_photos", "url"]
 ListingStatus = Literal["draft_pending", "reviewed_ready", "posted_as_draft", "failed"]
 
 
@@ -62,3 +62,22 @@ class ListingUpdate(BaseModel):
     condition: str | None = None
     tags: str | None = None
     status: ListingStatus | None = None
+
+
+class VintedItemIn(BaseModel):
+    """A single item scraped from the user's own Vinted listings page by the extension."""
+    url: str
+    title: str
+    price: str | None = None
+    photo_url: str | None = None
+
+
+class VintedItemOut(BaseModel):
+    id: int
+    url: str
+    title: str
+    price: str | None
+    photo_url: str | None
+    imported_listing_id: int | None
+    scraped_at: str
+    on_ebay: bool = False

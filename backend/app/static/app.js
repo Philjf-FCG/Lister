@@ -3,6 +3,7 @@ const listingList = document.getElementById("listing-list");
 const scanBtn = document.getElementById("scan-btn");
 const generateBar = document.getElementById("generate-bar");
 const generateCountLabel = document.getElementById("generate-count-label");
+const syncList = document.getElementById("sync-list");
 
 let activePollTimer = null;
 const selectedPhotos = new Map(); // key: `${source}:${ref}` -> PhotoItem
@@ -338,8 +339,62 @@ async function deleteListing(id) {
   await loadListings();
 }
 
+async function loadSyncList() {
+  syncList.innerHTML = '<p class="meta">Checking against your live eBay listings...</p>';
+  try {
+    const res = await fetch("/sync/vinted/items");
+    if (!res.ok) throw new Error(`backend returned ${res.status}: ${await res.text()}`);
+    const items = await res.json();
+    renderSyncList(items);
+  } catch (err) {
+    syncList.innerHTML = `<p class="meta status-failed">Couldn't check eBay listings: ${err}</p>`;
+  }
+}
+
+function renderSyncList(items) {
+  syncList.innerHTML = "";
+  if (!items.length) {
+    syncList.innerHTML = '<p class="meta">No Vinted listings synced yet - use the extension popup while on your Vinted "For sale" page.</p>';
+    return;
+  }
+  const missing = items.filter((i) => !i.on_ebay);
+  if (!missing.length) {
+    syncList.innerHTML = '<p class="meta status-reviewed_ready">Everything on Vinted already has a match on eBay.</p>';
+    return;
+  }
+  for (const item of missing) {
+    const card = document.createElement("div");
+    card.className = "card";
+    card.innerHTML = `
+      ${item.photo_url ? `<img src="${item.photo_url}" alt="thumb" />` : ""}
+      <div class="meta">${item.title}</div>
+      <div class="meta">£${item.price ?? "?"}</div>
+      <button class="import-btn">Generate eBay draft copy from this</button>
+    `;
+    card.querySelector(".import-btn").addEventListener("click", (e) => importVintedItem(item.id, e.target));
+    syncList.appendChild(card);
+  }
+}
+
+async function importVintedItem(vintedItemId, btn) {
+  btn.disabled = true;
+  btn.textContent = "Asking Ollama...";
+  try {
+    const res = await fetch(`/sync/vinted/import/${vintedItemId}`, { method: "POST" });
+    if (!res.ok) throw new Error(`backend returned ${res.status}: ${await res.text()}`);
+    await loadListings();
+    await loadSyncList();
+  } catch (err) {
+    alert(`Couldn't import this item: ${err}`);
+    btn.disabled = false;
+    btn.textContent = "Generate eBay draft copy from this";
+  }
+}
+
 document.getElementById("scan-btn").addEventListener("click", scanPhotos);
 document.getElementById("google-connect-btn").addEventListener("click", connectGoogle);
 document.getElementById("ebay-connect-btn").addEventListener("click", connectEbay);
 document.getElementById("generate-selected-btn").addEventListener("click", generateSelectedListing);
+document.getElementById("refresh-sync-btn").addEventListener("click", loadSyncList);
 loadListings();
+loadSyncList();

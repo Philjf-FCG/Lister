@@ -2,6 +2,7 @@ import json
 import mimetypes
 from pathlib import Path
 
+import httpx
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import Response
 
@@ -22,6 +23,14 @@ def _load_image_and_thumbnail(item: PhotoRef) -> tuple[bytes, str | None]:
         return path.read_bytes(), f"/photos/thumbnail?path={thumb.name}"
     if item.source == "google_photos":
         return google_photos.download_media_bytes(item.ref), f"/photos/google/thumbnail/{item.ref}"
+    if item.source == "url":
+        try:
+            with httpx.Client(timeout=30, follow_redirects=True) as client:
+                resp = client.get(item.ref)
+                resp.raise_for_status()
+                return resp.content, item.ref  # public URL, browser can load it directly
+        except httpx.HTTPError as exc:
+            raise HTTPException(status_code=502, detail=f"Couldn't fetch photo URL: {exc}") from exc
     raise HTTPException(status_code=400, detail=f"Unknown source: {item.source}")
 
 
@@ -154,6 +163,16 @@ def get_listing_photo(listing_id: int, index: int):
             raise HTTPException(status_code=404, detail=f"Local photo not found: {item.ref}")
         mime = mimetypes.guess_type(str(path))[0] or "image/jpeg"
         return Response(content=path.read_bytes(), media_type=mime)
+
+    if item.source == "url":
+        try:
+            with httpx.Client(timeout=30, follow_redirects=True) as client:
+                resp = client.get(item.ref)
+                resp.raise_for_status()
+        except httpx.HTTPError as exc:
+            raise HTTPException(status_code=502, detail=f"Couldn't fetch photo URL: {exc}") from exc
+        mime = resp.headers.get("content-type", "image/jpeg")
+        return Response(content=resp.content, media_type=mime)
 
     try:
         content = google_photos.download_media_bytes(item.ref)

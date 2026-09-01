@@ -316,3 +316,52 @@ def create_offer(sku: str, category_id: str, price: str) -> dict:
         )
         _raise_with_ebay_detail(resp)
         return resp.json()  # includes offerId - NOT published, i.e. it's a draft
+
+
+# --- Trading API: existing live listings (for the Vinted<->eBay sync feature) ---
+# The Inventory API above only sees items created through the Inventory/Sell API
+# itself - a seller's pre-existing listings (created via eBay's own site) won't
+# show up there. GetMyeBaySelling on the older Trading API sees everything, and
+# accepts the same OAuth user token via the X-EBAY-API-IAF-TOKEN header.
+
+_TRADING_API_URL = "https://api.ebay.com/ws/api.dll"
+_GET_MY_EBAY_SELLING_XML = """<?xml version="1.0" encoding="utf-8"?>
+<GetMyeBaySellingRequest xmlns="urn:ebay:apis:eBLBaseComponents">
+  <ActiveList>
+    <Include>true</Include>
+    <Pagination>
+      <EntriesPerPage>200</EntriesPerPage>
+      <PageNumber>1</PageNumber>
+    </Pagination>
+  </ActiveList>
+</GetMyeBaySellingRequest>"""
+
+
+def get_active_listing_titles() -> list[str]:
+    import xml.etree.ElementTree as ET
+
+    with httpx.Client() as client:
+        resp = client.post(
+            _TRADING_API_URL,
+            headers={
+                "X-EBAY-API-SITEID": "3",  # eBay UK
+                "X-EBAY-API-COMPATIBILITY-LEVEL": "1349",
+                "X-EBAY-API-CALL-NAME": "GetMyeBaySelling",
+                "X-EBAY-API-IAF-TOKEN": _user_access_token(),
+                "Content-Type": "text/xml",
+            },
+            content=_GET_MY_EBAY_SELLING_XML,
+        )
+        resp.raise_for_status()
+    ns = {"e": "urn:ebay:apis:eBLBaseComponents"}
+    root = ET.fromstring(resp.text)
+    ack = root.findtext("e:Ack", namespaces=ns)
+    if ack not in ("Success", "Warning"):
+        errors = [e.findtext("e:LongMessage", namespaces=ns) for e in root.findall("e:Errors", ns)]
+        raise RuntimeError(f"eBay GetMyeBaySelling failed: {'; '.join(filter(None, errors)) or ack}")
+    titles = [
+        title_el.text
+        for title_el in root.findall(".//e:ActiveList/e:ItemArray/e:Item/e:Title", ns)
+        if title_el.text
+    ]
+    return titles
