@@ -212,6 +212,10 @@ async function connectGoogle() {
   window.open("/auth/google/login", "_blank");
 }
 
+async function connectEbay() {
+  window.open("/auth/ebay/login", "_blank");
+}
+
 async function loadListings() {
   const res = await fetch("/listings");
   const listings = await res.json();
@@ -222,9 +226,16 @@ async function loadListings() {
     const thumbsHtml = listing.thumbnail_urls
       .map((url) => `<img src="${url}" alt="thumb" class="thumb-small"/>`)
       .join("");
-    const nextStepHtml = listing.status === "reviewed_ready"
-      ? `<div class="meta status-reviewed_ready">Next: click the Lister extension icon in your browser toolbar, then pick this listing to open ${listing.platform} and auto-fill the draft.</div>`
-      : "";
+    let nextStepHtml = "";
+    if (listing.status === "reviewed_ready") {
+      nextStepHtml = listing.platform === "ebay"
+        ? `<div class="ebay-push" data-listing-id="${listing.id}">
+             <button class="suggest-category-btn">Get eBay category suggestions</button>
+             <select class="category-select" style="display:none"></select>
+             <button class="push-ebay-btn" style="display:none">Push to eBay (draft)</button>
+           </div>`
+        : `<div class="meta status-reviewed_ready">Next: click the Lister extension icon in your browser toolbar, then pick this listing to open ${listing.platform} and auto-fill the draft.</div>`;
+    }
     card.innerHTML = `
       <span class="platform-badge">${listing.platform}</span>
       <span class="status-${listing.status}"> ${listing.status}</span>
@@ -244,7 +255,57 @@ async function loadListings() {
     card.querySelector(".save-btn").addEventListener("click", () => saveListing(listing.id, card));
     card.querySelector(".approve-btn").addEventListener("click", () => approveListing(listing.id, card));
     card.querySelector(".delete-btn").addEventListener("click", () => deleteListing(listing.id));
+    const suggestBtn = card.querySelector(".suggest-category-btn");
+    if (suggestBtn) suggestBtn.addEventListener("click", () => loadEbayCategorySuggestions(listing, card));
     listingList.appendChild(card);
+  }
+}
+
+async function loadEbayCategorySuggestions(listing, card) {
+  const btn = card.querySelector(".suggest-category-btn");
+  const select = card.querySelector(".category-select");
+  const pushBtn = card.querySelector(".push-ebay-btn");
+  btn.disabled = true;
+  btn.textContent = "Looking up categories...";
+  try {
+    const res = await fetch(`/ebay/category-suggestions?q=${encodeURIComponent(listing.title ?? "")}`);
+    if (!res.ok) throw new Error(`backend returned ${res.status}: ${await res.text()}`);
+    const suggestions = await res.json();
+    if (!suggestions.length) {
+      alert("eBay didn't suggest any categories for this title - try editing the title to be more specific.");
+      return;
+    }
+    select.innerHTML = suggestions
+      .map((s) => `<option value="${s.category_id}">${s.full_path}</option>`)
+      .join("");
+    select.style.display = "";
+    pushBtn.style.display = "";
+    pushBtn.onclick = () => pushListingToEbay(listing.id, select.value, pushBtn);
+    select.addEventListener("change", () => { pushBtn.onclick = () => pushListingToEbay(listing.id, select.value, pushBtn); });
+  } catch (err) {
+    alert(`Couldn't get eBay category suggestions: ${err}`);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Get eBay category suggestions";
+  }
+}
+
+async function pushListingToEbay(listingId, categoryId, btn) {
+  btn.disabled = true;
+  btn.textContent = "Creating draft on eBay...";
+  try {
+    const res = await fetch(`/ebay/listings/${listingId}/push?category_id=${encodeURIComponent(categoryId)}`, {
+      method: "POST",
+    });
+    if (!res.ok) throw new Error(`backend returned ${res.status}: ${await res.text()}`);
+    const data = await res.json();
+    alert(`Draft created on eBay (offer ${data.offerId}). Add photos and review it in Seller Hub > Drafts before listing.`);
+    await loadListings();
+  } catch (err) {
+    alert(`Couldn't push to eBay: ${err}`);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Push to eBay (draft)";
   }
 }
 
@@ -279,5 +340,6 @@ async function deleteListing(id) {
 
 document.getElementById("scan-btn").addEventListener("click", scanPhotos);
 document.getElementById("google-connect-btn").addEventListener("click", connectGoogle);
+document.getElementById("ebay-connect-btn").addEventListener("click", connectEbay);
 document.getElementById("generate-selected-btn").addEventListener("click", generateSelectedListing);
 loadListings();

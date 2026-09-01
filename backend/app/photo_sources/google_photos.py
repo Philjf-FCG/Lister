@@ -166,6 +166,11 @@ def _cached_media_file(media_item_id: str) -> dict:
     return cached
 
 
+def get_cached_mime_type(media_item_id: str) -> str:
+    cached = _MEDIA_ITEM_CACHE.get(media_item_id)
+    return (cached or {}).get("mimeType", "image/jpeg")
+
+
 def download_media_bytes(media_item_id: str) -> bytes:
     """Download the actual bytes for a previously-listed media item."""
     base_url = _cached_media_file(media_item_id)["baseUrl"]

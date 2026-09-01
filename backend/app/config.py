@@ -23,6 +23,19 @@ class Settings(BaseSettings):
     google_client_secret: str = ""
     google_redirect_uri: str = "http://localhost:8010/auth/google/callback"
 
+    # eBay Sell API (production). RuName is eBay's redirect identifier, not a URL -
+    # its Auth Accepted URL must be configured in the eBay Developer Portal to
+    # point at ebay_redirect_uri below.
+    ebay_client_id: str = ""
+    ebay_client_secret: str = ""
+    ebay_ru_name: str = ""
+    ebay_redirect_uri: str = "http://localhost:8010/auth/ebay/callback"
+    ebay_marketplace_id: str = "EBAY_GB"
+    # One-time seller setup: used to auto-create a merchant inventory location if
+    # the seller's account doesn't have one yet (required by the Offer API).
+    ebay_location_postal_code: str = ""
+    ebay_location_country: str = "GB"
+
     extension_origin: str = "*"
 
     @property

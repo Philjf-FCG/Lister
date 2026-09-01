@@ -1,7 +1,9 @@
 import json
+import mimetypes
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException
+from fastapi.responses import Response
 
 from app.db import get_connection
 from app.ollama_client import generate_listing_copy
@@ -131,3 +133,31 @@ def delete_listing(listing_id: int):
     with get_connection() as conn:
         conn.execute("DELETE FROM listings WHERE id = ?", (listing_id,))
     return {"status": "deleted"}
+
+
+@router.get("/{listing_id}/photos/{index}")
+def get_listing_photo(listing_id: int, index: int):
+    """Full-resolution photo bytes for a listing, used by the browser extension to
+    actually upload images to Vinted/eBay (not just fill in the text fields)."""
+    with get_connection() as conn:
+        row = conn.execute("SELECT photo_items FROM listings WHERE id = ?", (listing_id,)).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Listing not found")
+    items = json.loads(row["photo_items"] or "[]")
+    if index < 0 or index >= len(items):
+        raise HTTPException(status_code=404, detail="Photo index out of range")
+    item = PhotoRef(**items[index])
+
+    if item.source == "local":
+        path = Path(item.ref)
+        if not path.exists():
+            raise HTTPException(status_code=404, detail=f"Local photo not found: {item.ref}")
+        mime = mimetypes.guess_type(str(path))[0] or "image/jpeg"
+        return Response(content=path.read_bytes(), media_type=mime)
+
+    try:
+        content = google_photos.download_media_bytes(item.ref)
+        mime = google_photos.get_cached_mime_type(item.ref)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    return Response(content=content, media_type=mime)

@@ -2,10 +2,12 @@
 // "Upload"/"Post" button - only fills fields and, if present, clicks an explicit
 // "save as draft" control. Vinted's DOM changes over time; adjust SELECTORS below
 // if fields stop being found (check the console for warnings).
+const LISTER_API_BASE = "http://localhost:8010";
 const SELECTORS = {
   title: 'input[name="title"], input[data-testid="title-input"]',
   description: 'textarea[name="description"], textarea[data-testid="description-input"]',
   price: 'input[name="price"], input[data-testid="price-input"]',
+  photoInput: 'input[type="file"][accept*="image"], input[type="file"]',
   saveDraftButton: 'button[data-testid="save-draft-button"]',
   // Deliberately NOT targeting the publish/upload button - we never click it.
 };
@@ -52,6 +54,46 @@ function waitForElement(selector, timeoutMs = 15000) {
   });
 }
 
+function fetchPhotoAsFile(url, filename) {
+  return new Promise((resolve, reject) => {
+    chrome.runtime.sendMessage({ type: "LISTER_FETCH_PHOTO", url }, (response) => {
+      if (chrome.runtime.lastError) return reject(new Error(chrome.runtime.lastError.message));
+      if (!response?.ok) return reject(new Error(response?.error || "photo fetch failed"));
+      const bytes = Uint8Array.from(atob(response.base64), (c) => c.charCodeAt(0));
+      resolve(new File([bytes], filename, { type: response.mime || "image/jpeg" }));
+    });
+  });
+}
+
+async function uploadPhotos(listing) {
+  const photoCount = listing.photo_items?.length ?? 0;
+  if (!photoCount) return;
+  const input = document.querySelector(SELECTORS.photoInput);
+  if (!input) {
+    console.warn("[Lister] photo upload input not found - selectors may need updating");
+    return;
+  }
+  const files = [];
+  for (let i = 0; i < photoCount; i++) {
+    try {
+      const file = await fetchPhotoAsFile(
+        `${LISTER_API_BASE}/listings/${listing.id}/photos/${i}`,
+        `photo-${i + 1}.jpg`
+      );
+      files.push(file);
+    } catch (err) {
+      console.warn(`[Lister] couldn't fetch photo ${i + 1} for upload:`, err);
+    }
+  }
+  if (!files.length) return;
+  const dataTransfer = new DataTransfer();
+  files.forEach((file) => dataTransfer.items.add(file));
+  input.files = dataTransfer.files;
+  input.dispatchEvent(new Event("change", { bubbles: true }));
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  showBanner(`Lister uploaded ${files.length} photo(s).`);
+}
+
 async function fillFromPendingListing() {
   const key = "lister_pending_vinted";
   const stored = await chrome.storage.local.get(key);
@@ -74,7 +116,9 @@ async function fillFromPendingListing() {
       }
     }
 
-    showBanner("Lister filled the title/description/price. Review and save as draft yourself.");
+    await uploadPhotos(listing);
+
+    showBanner("Lister filled the title/description/price/photos. Review and save as draft yourself.");
 
     const draftBtn = document.querySelector(SELECTORS.saveDraftButton);
     if (draftBtn && !FORBIDDEN_BUTTON_TEXT.test(draftBtn.textContent || "")) {

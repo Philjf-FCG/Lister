@@ -3,7 +3,11 @@ const listEl = document.getElementById("list");
 
 const SITE_URLS = {
   vinted: "https://www.vinted.co.uk/items/new",
-  ebay: "https://www.ebay.co.uk/sl/list",
+  // eBay has no single static "new listing" form URL like Vinted - selling starts
+  // in Seller Hub, where you search/match a category before reaching the actual
+  // title/description/price fields. The content script waits for those fields to
+  // appear on whichever page you land on, however many clicks that takes.
+  ebay: "https://www.ebay.co.uk/sh/lst/active",
 };
 
 async function loadReadyListings() {
@@ -37,7 +41,11 @@ function render(listings) {
 
 async function openAndFill(listing) {
   // Stash the listing payload for the content script to pick up once the tab loads.
-  await chrome.storage.local.set({ [`lister_pending_${listing.platform}`]: listing });
+  // Includes a timestamp so the content script can give up after a while if the
+  // user navigates away entirely instead of retrying forever.
+  await chrome.storage.local.set({
+    [`lister_pending_${listing.platform}`]: { ...listing, stashedAt: Date.now() },
+  });
   const url = SITE_URLS[listing.platform];
   if (url) {
     chrome.tabs.create({ url });

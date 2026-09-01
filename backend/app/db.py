@@ -36,26 +36,54 @@ def _db_path() -> str:
 
 def _migrate_legacy_single_photo_columns(conn: sqlite3.Connection) -> None:
     """Older versions of this app stored one photo per listing in source/photo_ref/
-    thumbnail_ref columns. Fold any such rows into the new photo_items/thumbnail_urls
-    JSON columns so existing local dev data isn't silently dropped."""
+    thumbnail_ref NOT NULL columns. Adding the new columns isn't enough - those old
+    NOT NULL constraints stick around and reject new-style inserts - so rebuild the
+    table from scratch and copy the data across."""
     import json
 
     columns = {row["name"] for row in conn.execute("PRAGMA table_info(listings)").fetchall()}
     if "source" not in columns or "photo_ref" not in columns:
         return  # already migrated, or a fresh DB that never had the legacy columns
-    rows = conn.execute(
-        "SELECT id, source, photo_ref, thumbnail_ref FROM listings WHERE photo_items IS NULL"
-    ).fetchall()
-    for row in rows:
-        photo_items = json.dumps([{"source": row["source"], "ref": row["photo_ref"]}])
-        thumbnail_url = (
-            f"/photos/thumbnail?path={row['thumbnail_ref']}" if row["thumbnail_ref"] else None
-        )
-        thumbnail_urls = json.dumps([thumbnail_url] if thumbnail_url else [])
+
+    conn.execute(
+        """CREATE TABLE listings_new (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            photo_items TEXT NOT NULL,
+            thumbnail_urls TEXT,
+            platform TEXT NOT NULL,
+            title TEXT,
+            description TEXT,
+            price TEXT,
+            condition TEXT,
+            tags TEXT,
+            status TEXT NOT NULL DEFAULT 'draft_pending',
+            error TEXT,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        )"""
+    )
+    for row in conn.execute("SELECT * FROM listings").fetchall():
+        data = dict(row)
+        if data.get("photo_items"):
+            photo_items = data["photo_items"]
+            thumbnail_urls = data.get("thumbnail_urls") or "[]"
+        else:
+            photo_items = json.dumps([{"source": data["source"], "ref": data["photo_ref"]}])
+            thumb = data.get("thumbnail_ref")
+            thumbnail_urls = json.dumps([f"/photos/thumbnail?path={thumb}"] if thumb else [])
         conn.execute(
-            "UPDATE listings SET photo_items = ?, thumbnail_urls = ? WHERE id = ?",
-            (photo_items, thumbnail_urls, row["id"]),
+            """INSERT INTO listings_new
+                (id, photo_items, thumbnail_urls, platform, title, description, price, condition,
+                 tags, status, error, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                data["id"], photo_items, thumbnail_urls, data["platform"], data.get("title"),
+                data.get("description"), data.get("price"), data.get("condition"), data.get("tags"),
+                data["status"], data.get("error"), data["created_at"], data["updated_at"],
+            ),
         )
+    conn.execute("DROP TABLE listings")
+    conn.execute("ALTER TABLE listings_new RENAME TO listings")
 
 
 def init_db() -> None:

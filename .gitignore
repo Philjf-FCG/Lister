@@ -6,4 +6,5 @@ __pycache__/
 *.db
 thumbnails/
 google_token.json
+ebay_token.json
 node_modules/
