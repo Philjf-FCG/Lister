@@ -146,14 +146,24 @@ function scrapeVintedListings() {
     const href = anchor.href;
     if (seen.has(href) || !/\/items\/\d+/.test(href)) return;
     seen.add(href);
-    const container = anchor.closest("li, article, div[class*='feed-grid']") || anchor;
+    const container =
+      anchor.closest("li, article, div[data-testid*='item'], div[class*='feed-grid'], div[class*='item-box'], div[class*='closet'], div[class*='grid__item']") ||
+      anchor.parentElement ||
+      anchor;
     const img = container.querySelector("img");
-    const photo_url = img?.src || img?.getAttribute("data-src") || null;
-    const title =
-      img?.alt || anchor.getAttribute("title") || anchor.textContent.trim().slice(0, 120) || "Untitled Vinted item";
-    const priceMatch = (container.textContent || "").match(/[£$€]\s?\d+[.,]?\d*/);
+    let photo_url = img?.src || img?.getAttribute("data-src") || null;
+    if (!photo_url && img?.srcset) {
+      photo_url = img.srcset.split(",")[0].trim().split(" ")[0];
+    }
+    let title = img?.alt || anchor.getAttribute("title") || anchor.getAttribute("aria-label") || "";
+    if (!title || title.length < 2) {
+      const titleEl = container.querySelector("[data-testid*='title'], [class*='title'], p, span");
+      title = titleEl?.textContent?.trim() || anchor.textContent?.trim() || "";
+    }
+    if (!title) title = "Untitled Vinted item";
+    const priceMatch = (container.textContent || "").match(/[£$€]\s?\d+([.,]\d{2})?/);
     const price = priceMatch ? priceMatch[0].replace(/[£$€]\s?/, "") : null;
-    items.push({ url: href, title, price, photo_url });
+    items.push({ url: href, title: title.slice(0, 120), price, photo_url });
   });
   return items;
 }

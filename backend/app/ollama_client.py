@@ -1,9 +1,11 @@
 """Client for the Ollama vision model that writes the actual listing copy."""
 import base64
+import io
 import json
 from pathlib import Path
 
 import httpx
+from PIL import Image
 
 from app.config import get_settings
 
@@ -17,6 +19,15 @@ item someone wants to sell and write a description that is:
  - Honest about flaws (pilling, stains, scuffs) if visible - dry humour about flaws builds trust.
  - Tailored to the target marketplace tone: Vinted skews casual/chatty; eBay skews slightly more
    informative/structured but can still have personality.
+
+VARIETY AND STYLE RULES:
+ - Strictly AVOID overused AI tropes and clichés. NEVER start with "Meet your new...", "Look no further...",
+   "Say hello to...", "Introducing...", or "Are you looking for...".
+ - Rotate your opening hook style across listings. Use different techniques like:
+    * A dry observation ("Some jackets are for keeping warm; this one is for looking vaguely mysterious.")
+    * A specific scenario ("Picture this: you have 5 minutes to get dressed and need to impress people.")
+    * A direct, no-nonsense statement ("Let's talk about why this is currently sitting in my wardrobe.")
+    * A rhetorical question or bold claim.
 
 Always respond with STRICT JSON matching this schema, no markdown fences, no commentary:
 {
@@ -34,6 +45,16 @@ def _encode_image(path_or_bytes: str | bytes) -> str:
         data = bytes(path_or_bytes)
     else:
         data = Path(path_or_bytes).read_bytes()
+    # Normalize/convert image to JPEG using Pillow. Certain vision backends in Ollama
+    # fail with a 400 'Failed to load image' error when passed raw WebP/HEIC bytes.
+    try:
+        with Image.open(io.BytesIO(data)) as img:
+            rgb_img = img.convert("RGB")
+            buf = io.BytesIO()
+            rgb_img.save(buf, format="JPEG", quality=90)
+            data = buf.getvalue()
+    except Exception:
+        pass  # if Pillow fails to open, fall back to raw base64 data
     return base64.b64encode(data).decode("ascii")
 
 

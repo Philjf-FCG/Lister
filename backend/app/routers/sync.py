@@ -52,17 +52,17 @@ def list_vinted_items(check_ebay: bool = True):
         rows = conn.execute("SELECT * FROM vinted_items ORDER BY scraped_at DESC").fetchall()
 
     ebay_titles: list[str] = []
-    if check_ebay and rows:
+    if check_ebay and rows and ebay_client.is_connected():
         try:
             ebay_titles = ebay_client.get_active_listing_titles()
-        except RuntimeError as exc:
-            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        except RuntimeError:
+            ebay_titles = []
 
     results = []
     for row in rows:
         data = dict(row)
         on_ebay = bool(data["imported_listing_id"]) or (
-            check_ebay and _best_match_ratio(data["title"], ebay_titles) >= _MATCH_THRESHOLD
+            bool(ebay_titles) and _best_match_ratio(data["title"], ebay_titles) >= _MATCH_THRESHOLD
         )
         results.append(VintedItemOut(**data, on_ebay=on_ebay))
     return results

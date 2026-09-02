@@ -52,19 +52,32 @@ async function openAndFill(listing) {
   }
 }
 
+async function sendVintedMessage(tabId, message) {
+  try {
+    return await chrome.tabs.sendMessage(tabId, message);
+  } catch {
+    // If content script wasn't injected yet (e.g. tab opened before extension reload), inject it dynamically
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      files: ["content_scripts/vinted.js"],
+    });
+    return await chrome.tabs.sendMessage(tabId, message);
+  }
+}
+
 async function syncVintedListings() {
   const statusEl = document.getElementById("sync-status");
   statusEl.textContent = "Scanning current tab...";
   try {
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
     if (!tab?.url?.includes("vinted.")) {
-      statusEl.textContent = "Open your Vinted listings page in this tab first (e.g. your profile's 'For sale' tab).";
+      statusEl.textContent = "Open your Vinted Profile page in this tab first.";
       return;
     }
-    const response = await chrome.tabs.sendMessage(tab.id, { type: "LISTER_SCRAPE_VINTED" });
+    const response = await sendVintedMessage(tab.id, { type: "LISTER_SCRAPE_VINTED" });
     const items = response?.items ?? [];
     if (!items.length) {
-      statusEl.textContent = "Found 0 items on this page - make sure you're on a page showing your listings.";
+      statusEl.textContent = "Found 0 items on this page - make sure you're on your Vinted Profile page showing your items.";
       return;
     }
     const res = await fetch(`${LISTER_API_BASE}/sync/vinted/items`, {

@@ -15,12 +15,29 @@
     "http://localhost:8010/*",
     "https://*.vinted.co.uk/*",
     "https://*.vinted.com/*",
+    "https://*.vinted.fr/*",
+    "https://*.vinted.de/*",
+    "https://*.vinted.es/*",
+    "https://*.vinted.it/*",
+    "https://*.vinted.nl/*",
+    "https://*.vinted.be/*",
+    "https://*.vinted.pl/*",
     "https://*.ebay.co.uk/*",
     "https://*.ebay.com/*"
   ],
   "content_scripts": [
     {
-      "matches": ["https://*.vinted.co.uk/*", "https://*.vinted.com/*"],
+      "matches": [
+        "https://*.vinted.co.uk/*",
+        "https://*.vinted.com/*",
+        "https://*.vinted.fr/*",
+        "https://*.vinted.de/*",
+        "https://*.vinted.es/*",
+        "https://*.vinted.it/*",
+        "https://*.vinted.nl/*",
+        "https://*.vinted.be/*",
+        "https://*.vinted.pl/*"
+      ],
       "js": ["content_scripts/vinted.js"],
       "run_at": "document_idle"
     },
