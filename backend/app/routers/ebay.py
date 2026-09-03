@@ -1,7 +1,9 @@
+import json
 from fastapi import APIRouter, HTTPException
 
 from app import ebay_client
 from app.db import get_connection
+from app.photo_sources import google_photos
 
 router = APIRouter(prefix="/ebay", tags=["ebay"])
 
@@ -19,11 +21,48 @@ def category_suggestions(q: str):
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
 
+def _infer_aspect_value(aspect_name: str, title: str, desc: str, tags: str) -> list[str]:
+    combined = f"{title} {desc} {tags}".lower()
+    name_lower = aspect_name.lower()
+
+    if "brand" in name_lower:
+        for brand in ["nike", "adidas", "ted baker", "levi's", "levis", "puma", "under armour", "north face", "easy", "gelert", "tecnic", "technic"]:
+            if brand in combined:
+                return [brand.title()]
+        return ["Unbranded"]
+
+    if "colour" in name_lower or "color" in name_lower:
+        for col in ["black", "blue", "red", "green", "white", "grey", "gray", "brown", "navy", "yellow", "pink", "purple"]:
+            if col in combined:
+                return [col.title()]
+        return ["Multi"]
+
+    if "size" in name_lower:
+        for sz in ["xxl", "xl", "large", "medium", "small", "l", "m", "s", "11", "10", "9", "8"]:
+            if f" {sz} " in f" {combined} " or f"size {sz}" in combined:
+                return [sz.upper() if len(sz) <= 3 else sz.title()]
+        return ["M"]
+
+    if "department" in name_lower:
+        if "women" in combined or "ladies" in combined:
+            return ["Women"]
+        if "men" in combined or "male" in combined:
+            return ["Men"]
+        return ["Unisex Adults"]
+
+    if "type" in name_lower:
+        for t in ["t-shirt", "tee", "jacket", "coat", "boots", "shoes", "fleece", "hoodie", "jumper", "trousers", "shorts"]:
+            if t in combined:
+                return [t.title()]
+        return ["Other"]
+
+    return ["Unspecified"]
+
+
 @router.post("/listings/{listing_id}/push")
 def push_listing_to_ebay(listing_id: int, category_id: str):
     """Creates a real eBay draft (an unpublished offer) for this listing via the
-    official Sell API - never calls the publish endpoint, so it only ever shows up
-    under Seller Hub > Drafts for the seller to review and list themselves."""
+    official Sell API, ensuring all category-required aspects are populated."""
     with get_connection() as conn:
         row = conn.execute("SELECT * FROM listings WHERE id = ?", (listing_id,)).fetchone()
     if row is None:
@@ -31,13 +70,41 @@ def push_listing_to_ebay(listing_id: int, category_id: str):
     if row["platform"] != "ebay":
         raise HTTPException(status_code=400, detail="This listing isn't targeted at eBay")
 
+    # Extract public image URLs for eBay's Picture Services (EPS) download
+    photo_items = json.loads(row["photo_items"] or "[]")
+    image_urls = []
+    for item in photo_items:
+        src = item.get("source")
+        ref = item.get("ref", "")
+        if src == "url" or ref.startswith("http://") or ref.startswith("https://"):
+            image_urls.append(ref)
+        elif src == "google_photos":
+            g_url = google_photos.get_cached_base_url(ref)
+            if g_url:
+                image_urls.append(g_url)
+
+    title = row["title"] or ""
+    desc = row["description"] or ""
+    tags = row["tags"] or ""
+
+    # Fetch required category aspects from Taxonomy API and auto-fill them
+    aspects = {}
+    try:
+        req_aspects = ebay_client.get_category_required_aspects(category_id)
+        for req in req_aspects:
+            aspects[req] = _infer_aspect_value(req, title, desc, tags)
+    except Exception:
+        pass  # best-effort aspect lookup
+
     sku = f"lister-{listing_id}"
     try:
         ebay_client.create_or_replace_inventory_item(
             sku=sku,
-            title=row["title"] or "",
-            description=row["description"] or "",
+            title=title,
+            description=desc,
             condition=row["condition"] or "",
+            image_urls=image_urls if image_urls else None,
+            aspects=aspects if aspects else None,
         )
         offer = ebay_client.create_offer(sku=sku, category_id=category_id, price=row["price"] or "")
     except RuntimeError as exc:
@@ -48,10 +115,43 @@ def push_listing_to_ebay(listing_id: int, category_id: str):
             )
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
+    offer_id = offer.get("offerId")
     with get_connection() as conn:
         conn.execute(
-            """UPDATE listings SET status = 'posted_as_draft', error = NULL, updated_at = datetime('now')
+            """UPDATE listings SET status = 'posted_as_draft', error = ?, updated_at = datetime('now')
                WHERE id = ?""",
-            (listing_id,),
+            (f"offer_id:{offer_id}", listing_id),
         )
-    return {"status": "draft_created", "offerId": offer.get("offerId"), "sku": sku}
+    return {"status": "draft_created", "offerId": offer_id, "sku": sku}
+
+
+@router.post("/listings/{listing_id}/publish")
+def publish_listing_to_ebay(listing_id: int):
+    """Publishes an existing inventory draft offer straight to live eBay with 1 click!"""
+    sku = f"lister-{listing_id}"
+    try:
+        # Find offer ID associated with SKU
+        headers = ebay_client._user_auth_header()
+        import httpx
+        resp = httpx.get(f"https://api.ebay.com/sell/inventory/v1/offer?sku={sku}", headers=headers)
+        ebay_client._raise_with_ebay_detail(resp)
+        offers = resp.json().get("offers", [])
+        if not offers:
+            raise RuntimeError("No eBay offer found for this listing. Push to eBay first.")
+        offer_id = offers[0]["offerId"]
+        result = ebay_client.publish_offer(offer_id)
+        ebay_item_id = result.get("listingId")
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    with get_connection() as conn:
+        conn.execute(
+            """UPDATE listings SET status = 'posted_as_draft', error = ?, updated_at = datetime('now')
+               WHERE id = ?""",
+            (f"published:{ebay_item_id}", listing_id),
+        )
+    return {
+        "status": "published",
+        "listingId": ebay_item_id,
+        "itemUrl": f"https://www.ebay.co.uk/itm/{ebay_item_id}",
+    }

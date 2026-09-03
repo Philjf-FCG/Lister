@@ -228,6 +228,8 @@ async function loadListings() {
       .map((url) => `<img src="${url}" alt="thumb" class="thumb-small"/>`)
       .join("");
     let nextStepHtml = "";
+    let statusErrorHtml = "";
+
     if (listing.status === "reviewed_ready") {
       nextStepHtml = listing.platform === "ebay"
         ? `<div class="ebay-push" data-listing-id="${listing.id}">
@@ -236,7 +238,21 @@ async function loadListings() {
              <button class="push-ebay-btn" style="display:none">Push to eBay (draft)</button>
            </div>`
         : `<div class="meta status-reviewed_ready">Next: click the Lister extension icon in your browser toolbar, then pick this listing to open ${listing.platform} and auto-fill the draft.</div>`;
+    } else if (listing.status === "posted_as_draft") {
+      if (listing.error && listing.error.startsWith("published:")) {
+        const itemId = listing.error.split(":")[1];
+        nextStepHtml = `<div class="meta status-reviewed_ready"><strong>Live on eBay!</strong> <a href="https://www.ebay.co.uk/itm/${itemId}" target="_blank">View Item ${itemId} on eBay</a></div>`;
+      } else {
+        nextStepHtml = `<div class="meta status-posted_as_draft">
+          <strong>Draft offer created on eBay!</strong><br/>
+          <small>(Note: eBay's website only shows web-wizard drafts under "Seller Hub > Drafts", but your item is safely saved in eBay's Inventory DB).</small><br/>
+          <button class="publish-ebay-btn" style="margin-top: 6px;">Publish to Live eBay Now</button>
+        </div>`;
+      }
+    } else if (listing.error && !listing.error.startsWith("offer_id:")) {
+      statusErrorHtml = `<div class="meta status-failed">${listing.error}</div>`;
     }
+
     card.innerHTML = `
       <span class="platform-badge">${listing.platform}</span>
       <span class="status-${listing.status}"> ${listing.status}</span>
@@ -245,7 +261,7 @@ async function loadListings() {
       <textarea class="description">${listing.description ?? ""}</textarea>
       <input type="text" class="price" value="${listing.price ?? ""}" placeholder="price (GBP)" />
       <input type="text" class="condition" value="${listing.condition ?? ""}" placeholder="condition" />
-      ${listing.error ? `<div class="meta status-failed">${listing.error}</div>` : ""}
+      ${statusErrorHtml}
       ${nextStepHtml}
       <div class="row">
         <button class="save-btn">Save edits</button>
@@ -258,7 +274,25 @@ async function loadListings() {
     card.querySelector(".delete-btn").addEventListener("click", () => deleteListing(listing.id));
     const suggestBtn = card.querySelector(".suggest-category-btn");
     if (suggestBtn) suggestBtn.addEventListener("click", () => loadEbayCategorySuggestions(listing, card));
+    const publishBtn = card.querySelector(".publish-ebay-btn");
+    if (publishBtn) publishBtn.addEventListener("click", () => publishEbayListing(listing.id, publishBtn));
     listingList.appendChild(card);
+  }
+}
+
+async function publishEbayListing(listingId, btn) {
+  btn.disabled = true;
+  btn.textContent = "Publishing to live eBay...";
+  try {
+    const res = await fetch(`/ebay/listings/${listingId}/publish`, { method: "POST" });
+    if (!res.ok) throw new Error(`backend returned ${res.status}: ${await res.text()}`);
+    const data = await res.json();
+    alert(`Published! Your item is live on eBay: ${data.itemUrl}`);
+    await loadListings();
+  } catch (err) {
+    alert(`Couldn't publish to eBay: ${err}`);
+    btn.disabled = false;
+    btn.textContent = "Publish to Live eBay";
   }
 }
 
@@ -300,7 +334,7 @@ async function pushListingToEbay(listingId, categoryId, btn) {
     });
     if (!res.ok) throw new Error(`backend returned ${res.status}: ${await res.text()}`);
     const data = await res.json();
-    alert(`Draft created on eBay (offer ${data.offerId}). Add photos and review it in Seller Hub > Drafts before listing.`);
+    alert("Draft created in eBay Inventory Service! You can now click 'Publish to Live eBay' on the listing card when you're ready to list it live.");
     await loadListings();
   } catch (err) {
     alert(`Couldn't push to eBay: ${err}`);

@@ -35,7 +35,14 @@ Always respond with STRICT JSON matching this schema, no markdown fences, no com
   "description": "the full humorous description, 3-6 short paragraphs",
   "condition": "one of: New with tags, New without tags, Very good, Good, Fair",
   "suggested_price_gbp": "a single number as a string, your best estimate, e.g. \\"12\\"",
-  "tags": "comma separated search keywords a buyer might use"
+  "tags": "comma separated search keywords a buyer might use",
+  "aspects": {
+    "Brand": "brand name or Unbranded",
+    "Colour": "primary colour, e.g. Blue, Black, Multi",
+    "Size": "size, e.g. M, L, 11, or Unknown",
+    "Department": "Men, Women, Unisex Adults, Kids, or Home",
+    "Type": "garment/item type, e.g. T-Shirt, Jacket, Boots, Fleece"
+  }
 }
 """
 

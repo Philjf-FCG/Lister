@@ -60,14 +60,19 @@ def _raise_with_ebay_detail(resp: httpx.Response) -> None:
 
 
 def build_auth_url() -> str:
+    from urllib.parse import quote, urlencode
+
     settings = get_settings()
     state = base64.urlsafe_b64encode(str(time_mod.time()).encode()).decode().rstrip("=")
     _PENDING_STATES.add(state)
-    scope = "%20".join(_USER_SCOPES)
-    return (
-        f"{_AUTH_BASE}?client_id={settings.ebay_client_id}&redirect_uri={settings.ebay_ru_name}"
-        f"&response_type=code&scope={scope}&state={state}"
-    )
+    params = {
+        "client_id": settings.ebay_client_id,
+        "redirect_uri": settings.ebay_ru_name,
+        "response_type": "code",
+        "scope": " ".join(_USER_SCOPES),
+        "state": state,
+    }
+    return f"https://auth2.ebay.com/oauth2/consents?{urlencode(params, quote_via=quote)}"
 
 
 def exchange_code(code: str, state: str | None = None) -> None:
@@ -190,6 +195,24 @@ def get_category_suggestions(query: str) -> list[dict]:
     return suggestions
 
 
+def get_category_required_aspects(category_id: str) -> list[str]:
+    """Returns the names of item aspects marked required by eBay for this category."""
+    tree_id = get_category_tree_id()
+    with httpx.Client() as client:
+        resp = client.get(
+            f"{_API_BASE}/commerce/taxonomy/v1/category_tree/{tree_id}/get_item_aspects_for_category",
+            headers=_app_auth_header(),
+            params={"category_id": category_id},
+        )
+        _raise_with_ebay_detail(resp)
+        aspects = resp.json().get("aspects", [])
+    return [
+        a["localizedAspectName"]
+        for a in aspects
+        if a.get("aspectConstraint", {}).get("aspectRequired")
+    ]
+
+
 # --- Account API: merchant location + business policies ---------------------
 
 
@@ -231,21 +254,21 @@ def get_business_policy_ids() -> dict:
     """Returns the first fulfillment/payment/return policy IDs found on the account.
     eBay requires these to exist already (set up once via Seller Hub > Business policies)."""
     settings = get_settings()
-    policy_kinds = {
-        "fulfillmentPolicyId": "fulfillment_policy",
-        "paymentPolicyId": "payment_policy",
-        "returnPolicyId": "return_policy",
-    }
+    policy_kinds = [
+        ("fulfillmentPolicyId", "fulfillment_policy", "fulfillmentPolicies"),
+        ("paymentPolicyId", "payment_policy", "paymentPolicies"),
+        ("returnPolicyId", "return_policy", "returnPolicies"),
+    ]
     result = {}
     with httpx.Client() as client:
-        for field, endpoint in policy_kinds.items():
+        for field, endpoint, json_key in policy_kinds:
             resp = client.get(
                 f"{_API_BASE}/sell/account/v1/{endpoint}",
                 headers=_user_auth_header(),
                 params={"marketplace_id": settings.ebay_marketplace_id},
             )
             _raise_with_ebay_detail(resp)
-            policies = resp.json().get(f"{endpoint}s", [])
+            policies = resp.json().get(json_key, [])
             if not policies:
                 raise RuntimeError(
                     f"No {endpoint.replace('_', ' ')} found on your eBay account. Set one up once via "
@@ -258,10 +281,39 @@ def get_business_policy_ids() -> dict:
 # --- Inventory API: create the draft ----------------------------------------
 
 
-def create_or_replace_inventory_item(sku: str, title: str, description: str, condition: str) -> None:
-    # Note: deliberately not sending imageUrls - eBay's servers must be able to
-    # fetch them over the public internet, but Lister's photo endpoints only run
-    # on localhost. Add photos manually on the draft before publishing.
+import re
+
+
+def _format_html_description(text: str) -> str:
+    if not text:
+        return ""
+    if "<p>" in text.lower() or "<br" in text.lower() or "<div>" in text.lower():
+        return text
+    paragraphs = [p.strip() for p in text.split("\n") if p.strip()]
+    if not paragraphs:
+        return ""
+    return "".join(f"<p>{p}</p>" for p in paragraphs)
+
+
+def _clean_price(price_str: str | None) -> str:
+    if not price_str:
+        return "1.00"
+    cleaned = re.sub(r"[^\d.]", "", price_str)
+    try:
+        val = float(cleaned)
+        return f"{val:.2f}"
+    except (ValueError, TypeError):
+        return "1.00"
+
+
+def create_or_replace_inventory_item(
+    sku: str,
+    title: str,
+    description: str,
+    condition: str,
+    image_urls: list[str] | None = None,
+    aspects: dict[str, list[str]] | None = None,
+) -> None:
     condition_map = {
         "New with tags": "NEW",
         "New without tags": "NEW_OTHER",
@@ -269,6 +321,15 @@ def create_or_replace_inventory_item(sku: str, title: str, description: str, con
         "Good": "USED_GOOD",
         "Fair": "USED_ACCEPTABLE",
     }
+    product_payload = {
+        "title": title[:80],
+        "description": _format_html_description(description),
+    }
+    if image_urls:
+        product_payload["imageUrls"] = image_urls[:12]
+    if aspects:
+        product_payload["aspects"] = aspects
+
     with httpx.Client() as client:
         resp = client.put(
             f"{_API_BASE}/sell/inventory/v1/inventory_item/{sku}",
@@ -278,10 +339,7 @@ def create_or_replace_inventory_item(sku: str, title: str, description: str, con
                 "Content-Language": "en-GB",
             },
             json={
-                "product": {
-                    "title": title[:80],
-                    "description": description,
-                },
+                "product": product_payload,
                 "condition": condition_map.get(condition, "USED_GOOD"),
                 "availability": {"shipToLocationAvailability": {"quantity": 1}},
             },
@@ -293,29 +351,64 @@ def create_offer(sku: str, category_id: str, price: str) -> dict:
     settings = get_settings()
     location_key = get_or_create_merchant_location()
     policies = get_business_policy_ids()
+    clean_price_val = _clean_price(price)
+    headers = {
+        **_user_auth_header(),
+        "Content-Type": "application/json",
+        "Content-Language": "en-GB",
+    }
+    offer_payload = {
+        "sku": sku,
+        "marketplaceId": settings.ebay_marketplace_id,
+        "format": "FIXED_PRICE",
+        "availableQuantity": 1,
+        "categoryId": category_id,
+        "listingPolicies": policies,
+        "merchantLocationKey": location_key,
+        "pricingSummary": {
+            "price": {"value": clean_price_val, "currency": "GBP"},
+        },
+    }
+
     with httpx.Client() as client:
+        # Check if an offer already exists for this SKU
+        existing_resp = client.get(
+            f"{_API_BASE}/sell/inventory/v1/offer?sku={sku}",
+            headers=_user_auth_header(),
+        )
+        if existing_resp.status_code == 200:
+            existing_offers = existing_resp.json().get("offers", [])
+            if existing_offers:
+                offer_id = existing_offers[0]["offerId"]
+                put_resp = client.put(
+                    f"{_API_BASE}/sell/inventory/v1/offer/{offer_id}",
+                    headers=headers,
+                    json=offer_payload,
+                )
+                _raise_with_ebay_detail(put_resp)
+                return {"offerId": offer_id}
+
         resp = client.post(
             f"{_API_BASE}/sell/inventory/v1/offer",
-            headers={
-                **_user_auth_header(),
-                "Content-Type": "application/json",
-                "Content-Language": "en-GB",
-            },
-            json={
-                "sku": sku,
-                "marketplaceId": settings.ebay_marketplace_id,
-                "format": "FIXED_PRICE",
-                "availableQuantity": 1,
-                "categoryId": category_id,
-                "listingPolicies": policies,
-                "merchantLocationKey": location_key,
-                "pricingSummary": {
-                    "price": {"value": price or "1.00", "currency": "GBP"},
-                },
-            },
+            headers=headers,
+            json=offer_payload,
         )
         _raise_with_ebay_detail(resp)
         return resp.json()  # includes offerId - NOT published, i.e. it's a draft
+
+
+def publish_offer(offer_id: str) -> dict:
+    """Publishes an inventory offer to live eBay and returns {'listingId': '...'}'."""
+    with httpx.Client() as client:
+        resp = client.post(
+            f"{_API_BASE}/sell/inventory/v1/offer/{offer_id}/publish",
+            headers={
+                **_user_auth_header(),
+                "Content-Type": "application/json",
+            },
+        )
+        _raise_with_ebay_detail(resp)
+        return resp.json()
 
 
 # --- Trading API: existing live listings (for the Vinted<->eBay sync feature) ---

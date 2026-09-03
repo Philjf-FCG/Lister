@@ -54,6 +54,16 @@ button:hover { background: #235a94; }
 .status-reviewed_ready { color: #2f855a; }
 .status-posted_as_draft { color: #2b6cb0; }
 .status-failed { color: #c53030; }
+.publish-ebay-btn {
+  background: #276749;
+  color: white;
+  width: 100%;
+  font-weight: 600;
+  margin-top: 0.5rem;
+}
+.publish-ebay-btn:hover {
+  background: #22543d;
+}
 .platform-badge {
   display: inline-block;
   font-size: 0.75rem;
