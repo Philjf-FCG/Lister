@@ -19,17 +19,22 @@ Flow:
   4. POST /listings/{id}/push-to-ebay -> creates inventory item + unpublished offer
 """
 import base64
+import io
 import json
+import re
 import time as time_mod
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import httpx
+from PIL import Image
 
 from app.config import BACKEND_DIR, get_settings
 
 _AUTH_BASE = "https://auth.ebay.com/oauth2/authorize"
 _TOKEN_URL = "https://api.ebay.com/identity/v1/oauth2/token"
 _API_BASE = "https://api.ebay.com"
+_TRADING_API_URL = "https://api.ebay.com/ws/api.dll"
 
 _USER_SCOPES = [
     "https://api.ebay.com/oauth/api_scope/sell.inventory",
@@ -41,6 +46,7 @@ _TOKEN_FILE = BACKEND_DIR / "ebay_token.json"
 _PENDING_STATES: set[str] = set()
 
 _app_token_cache: dict = {}
+_eps_cache: dict[str, str] = {}
 
 
 def _basic_auth_header() -> dict:
@@ -187,6 +193,18 @@ def get_category_suggestions(query: str) -> list[dict]:
         category = item.get("category", {})
         ancestors = item.get("categoryTreeNodeAncestors", [])
         path = " > ".join([a.get("categoryName", "") for a in reversed(ancestors)] + [category.get("categoryName", "")])
+        
+        # Filter out categories that don't match the query context
+        # (e.g., LEGO suggestions for non-LEGO items, Jigsaw for non-jigsaw items)
+        category_name_lower = (category.get("categoryName") or "").lower()
+        query_lower = query.lower()
+        
+        # Skip if the category is highly specific to a brand/keyword that doesn't match the query
+        exclusive_keywords = ["lego", "jigsaw", "nike", "adidas", "lenovo"]  # Add more as needed
+        for kw in exclusive_keywords:
+            if kw in category_name_lower and kw not in query_lower:
+                continue  # Skip this suggestion
+        
         suggestions.append({
             "category_id": category.get("categoryId"),
             "category_name": category.get("categoryName"),
@@ -281,9 +299,6 @@ def get_business_policy_ids() -> dict:
 # --- Inventory API: create the draft ----------------------------------------
 
 
-import re
-
-
 def _format_html_description(text: str) -> str:
     if not text:
         return ""
@@ -306,21 +321,156 @@ def _clean_price(price_str: str | None) -> str:
         return "1.00"
 
 
+def get_category_allowed_condition_ids(category_id: str) -> list[str]:
+    """Retrieves allowed condition IDs (e.g. 1000, 3000, 5000) for an eBay category."""
+    settings = get_settings()
+    try:
+        with httpx.Client(timeout=15.0) as client:
+            resp = client.get(
+                f"{_API_BASE}/sell/metadata/v1/marketplace/{settings.ebay_marketplace_id}/get_item_condition_policies",
+                headers=_user_auth_header(),
+                params={"filter": f"categoryIds:{{{category_id}}}"},
+            )
+            if resp.status_code == 200:
+                data = resp.json()
+                for p in data.get("itemConditionPolicies", []):
+                    if str(p.get("categoryId")) == str(category_id):
+                        return [str(c.get("conditionId")) for c in p.get("itemConditions", [])]
+    except Exception:
+        pass
+    return []
+
+
+def map_condition_for_category(category_id: str | None, condition_str: str | None) -> str:
+    """Maps a user condition string to an Inventory API ConditionEnum or condition ID that is valid
+    for the specific category (e.g. Books requires '4000' for Very Good, not 'USED_EXCELLENT')."""
+    cond = (condition_str or "").strip().lower()
+    allowed_ids = get_category_allowed_condition_ids(category_id) if category_id else []
+
+    # If category has specific condition IDs (like Books: 1000=New, 2750=Like New, 4000=Very Good, etc.)
+    if allowed_ids:
+        # Check for 'new without tag' / 'new other' / 'new with defect' first
+        if "without tag" in cond or "no tag" in cond or "new without" in cond or "new other" in cond:
+            if "2990" in allowed_ids:
+                return "2990"
+            if "NEW_OTHER" in allowed_ids:
+                return "NEW_OTHER"
+        if "defect" in cond or "imperfection" in cond:
+            if "2980" in allowed_ids:
+                return "2980"
+            if "NEW_WITH_DEFECTS" in allowed_ids:
+                return "NEW_WITH_DEFECTS"
+
+        # Check for specific new conditions first
+        if "like new" in cond or "new without tag" in cond:
+            if "2750" in allowed_ids:
+                return "2750"
+            if "1000" in allowed_ids:
+                return "1000"
+        elif "new" in cond and "tag" not in cond:
+            if "1000" in allowed_ids:
+                return "1000"
+
+        # For used items, try to match the closest condition ID
+        if "very good" in cond or "excellent" in cond:
+            if "4000" in allowed_ids:
+                return "4000"
+            if "USED_EXCELLENT" in allowed_ids:
+                return "USED_EXCELLENT"
+        if "good" in cond and "very" not in cond:
+            if "5000" in allowed_ids:
+                return "5000"
+            if "USED_GOOD" in allowed_ids:
+                return "USED_GOOD"
+        if "fair" in cond or "acceptable" in cond:
+            if "6000" in allowed_ids:
+                return "6000"
+            if "USED_ACCEPTABLE" in allowed_ids:
+                return "USED_ACCEPTABLE"
+
+    # Standard enum mapping for categories that don't require specific IDs
+    if not allowed_ids or "5000" in allowed_ids:
+        if "fair" in cond or "acceptable" in cond:
+            return "USED_ACCEPTABLE"
+        if "good" in cond and "very" not in cond:
+            return "USED_GOOD"
+        if "very good" in cond or "excellent" in cond or "like new" in cond:
+            return "USED_EXCELLENT"
+        return "USED_GOOD"
+
+    # If category only allows 3000 / 2990 (e.g. Clothing/Shoes which only accept Pre-owned)
+    if "3000" in allowed_ids or "2990" in allowed_ids:
+        return "USED_EXCELLENT"
+
+    return "USED_EXCELLENT"
+
+
+
+def upload_picture_to_ebay(photo_path: str | Path) -> str:
+    """Uploads a local image file directly to eBay Picture Services (EPS) using the
+    Trading API UploadSiteHostedPictures call, returning the hosted FullURL."""
+    path = Path(photo_path)
+    if not path.exists():
+        raise FileNotFoundError(f"Photo file not found: {path}")
+
+    cache_key = f"{path.resolve()}_{path.stat().st_mtime}"
+    if cache_key in _eps_cache:
+        return _eps_cache[cache_key]
+
+    with Image.open(path) as img:
+        img = img.convert("RGB")
+        buf = io.BytesIO()
+        img.save(buf, "JPEG", quality=90)
+        jpeg_bytes = buf.getvalue()
+
+    xml_part = """<?xml version="1.0" encoding="utf-8"?>
+<UploadSiteHostedPicturesRequest xmlns="urn:ebay:apis:eBLBaseComponents">
+  <PictureSet>Standard</PictureSet>
+  <PictureUploadPolicy>Add</PictureUploadPolicy>
+</UploadSiteHostedPicturesRequest>"""
+
+    files = {
+        "XML Payload": (None, xml_part, "text/xml;charset=utf-8"),
+        "photo.jpg": ("photo.jpg", jpeg_bytes, "image/jpeg"),
+    }
+
+    with httpx.Client(timeout=45.0) as client:
+        resp = client.post(
+            _TRADING_API_URL,
+            headers={
+                "X-EBAY-API-SITEID": "3",  # eBay UK
+                "X-EBAY-API-COMPATIBILITY-LEVEL": "1349",
+                "X-EBAY-API-CALL-NAME": "UploadSiteHostedPictures",
+                "X-EBAY-API-IAF-TOKEN": _user_access_token(),
+            },
+            files=files,
+        )
+        resp.raise_for_status()
+
+    root = ET.fromstring(resp.text)
+    ns = {"e": "urn:ebay:apis:eBLBaseComponents"}
+    ack = root.findtext(".//e:Ack", namespaces=ns) or root.findtext(".//Ack")
+    if ack not in ("Success", "Warning"):
+        err_msg = root.findtext(".//e:LongMessage", namespaces=ns) or root.findtext(".//LongMessage") or resp.text
+        raise RuntimeError(f"eBay EPS upload failed: {err_msg}")
+
+    full_url = root.findtext(".//e:FullURL", namespaces=ns) or root.findtext(".//FullURL")
+    if not full_url:
+        raise RuntimeError(f"eBay EPS did not return FullURL: {resp.text}")
+
+    _eps_cache[cache_key] = full_url
+    return full_url
+
+
 def create_or_replace_inventory_item(
     sku: str,
     title: str,
     description: str,
     condition: str,
+    category_id: str | None = None,
     image_urls: list[str] | None = None,
     aspects: dict[str, list[str]] | None = None,
 ) -> None:
-    condition_map = {
-        "New with tags": "NEW",
-        "New without tags": "NEW_OTHER",
-        "Very good": "USED_EXCELLENT",
-        "Good": "USED_GOOD",
-        "Fair": "USED_ACCEPTABLE",
-    }
     product_payload = {
         "title": title[:80],
         "description": _format_html_description(description),
@@ -330,7 +480,9 @@ def create_or_replace_inventory_item(
     if aspects:
         product_payload["aspects"] = aspects
 
-    with httpx.Client() as client:
+    resolved_condition = map_condition_for_category(category_id, condition)
+
+    with httpx.Client(timeout=120.0) as client:
         resp = client.put(
             f"{_API_BASE}/sell/inventory/v1/inventory_item/{sku}",
             headers={
@@ -340,7 +492,7 @@ def create_or_replace_inventory_item(
             },
             json={
                 "product": product_payload,
-                "condition": condition_map.get(condition, "USED_GOOD"),
+                "condition": resolved_condition,
                 "availability": {"shipToLocationAvailability": {"quantity": 1}},
             },
         )

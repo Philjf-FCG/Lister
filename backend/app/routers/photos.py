@@ -1,3 +1,4 @@
+import os
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import FileResponse, JSONResponse, Response
 
@@ -23,6 +24,14 @@ def list_local_photos(
 
 @router.get("/thumbnail")
 def get_thumbnail(path: str = Query(...)):
+    # Extract just the filename from the path parameter (handles full paths, query strings, etc.)
+    if "/" in path or "\\" in path:
+        if "?" in path:
+            path = path.split("?")[-1]
+            if "=" in path:
+                path = path.split("=")[-1]
+    path = os.path.basename(path)
+    
     file_path = local.resolve_thumbnail_file(path)
     if file_path is None:
         return JSONResponse(status_code=404, content={"detail": "thumbnail not found"})
@@ -65,3 +74,11 @@ def get_google_thumbnail(media_item_id: str):
     except RuntimeError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     return Response(content=content, media_type=content_type)
+
+
+
+
+
+
+
+

@@ -20,12 +20,25 @@ item someone wants to sell and write a description that is:
  - Tailored to the target marketplace tone: Vinted skews casual/chatty; eBay skews slightly more
    informative/structured but can still have personality.
 
+PRICING GUIDELINES:
+ - Your suggested_price_gbp should be realistic and competitive, not optimistic.
+ - For second-hand items, prices should reflect fair market value considering condition.
+ - As a rough guide: Very good condition items typically sell for 30-50% of original retail;
+   Good for 20-40%; Fair for 10-30%.
+ - On Vinted, prices tend to be lower and more negotiable; on eBay, slightly higher with more structure.
+ - If you're unsure, under-promise rather than over-promise - sellers can always increase later.
+ - Round to whole pounds (e.g., "25" not "24.99") unless the item clearly warrants a precise figure.
+
 VARIETY AND STYLE RULES:
  - Strictly AVOID overused AI tropes and clichés. NEVER start with "Meet your new...", "Look no further...",
-   "Say hello to...", "Introducing...", or "Are you looking for...".
+   "Say hello to...", "Introducing...", "Are you looking for...", or "Some [item] are for...".
  - Rotate your opening hook style across listings. Use different techniques like:
-    * A dry observation ("Some jackets are for keeping warm; this one is for looking vaguely mysterious.")
+    * A dry observation ("This jacket is for keeping warm; this one is for looking vaguely mysterious.")
     * A specific scenario ("Picture this: you have 5 minutes to get dressed and need to impress people.")
+    * A direct, no-nonsense statement ("Let's talk about why this is currently sitting in my wardrobe.")
+    * A rhetorical question or bold claim.
+    * An immediate highlight of a key feature ("The leather on these boots is exceptionally soft...")
+    * An immediate highlight of a key feature ("The leather on these boots is exceptionally soft...")
     * A direct, no-nonsense statement ("Let's talk about why this is currently sitting in my wardrobe.")
     * A rhetorical question or bold claim.
 
@@ -82,7 +95,7 @@ def generate_listing_copy(
     if condition_hint:
         user_prompt += f"Seller-stated condition: {condition_hint}\n"
     if price_hint:
-        user_prompt += f"Seller's rough price idea (GBP): {price_hint}\n"
+        user_prompt += f"Seller's rough price estimate (GBP) for reference (final pricing will follow fair market value guidelines): {price_hint}\n"
     user_prompt += "Write the listing now, following the JSON schema exactly."
 
     payload = {
@@ -105,3 +118,7 @@ def generate_listing_copy(
         return json.loads(content)
     except json.JSONDecodeError as exc:
         raise RuntimeError(f"Ollama did not return valid JSON: {content!r}") from exc
+
+
+
+

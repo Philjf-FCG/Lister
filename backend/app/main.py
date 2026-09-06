@@ -36,6 +36,10 @@ templates = Jinja2Templates(directory=str(_APP_DIR / "templates"))
 @app.on_event("startup")
 def on_startup() -> None:
     init_db()
+    try:
+        sync.relink_all_vinted_photos()
+    except Exception:
+        pass
 
 
 @app.get("/")

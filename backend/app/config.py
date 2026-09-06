@@ -10,12 +10,15 @@ BACKEND_DIR = Path(__file__).resolve().parent.parent
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+    model_config = SettingsConfigDict(
+        env_file=BACKEND_DIR / ".env", env_file_encoding="utf-8", extra="ignore"
+    )
 
     ollama_base_url: str = "http://192.168.1.37:11434"
     ollama_vision_model: str = "gemma4:12b"
 
     local_photo_roots: str = ""
+    vinted_photos_dir: str = r"C:\Users\philj\Downloads\steamdeck3-20260902\listings\photos"
 
     database_path: str = "./lister.db"
 
