@@ -312,13 +312,22 @@ def _format_html_description(text: str) -> str:
 
 def _clean_price(price_str: str | None) -> str:
     if not price_str:
-        return "1.00"
-    cleaned = re.sub(r"[^\d.]", "", price_str)
+        raise ValueError("A price is required before creating an eBay offer")
+    cleaned = price_str.strip()
+    if "," in cleaned and "." not in cleaned and len(cleaned.rsplit(",", 1)[-1]) == 2:
+        cleaned = cleaned.replace(",", ".")
+    else:
+        cleaned = cleaned.replace(",", "")
+    if cleaned.count(".") > 1:
+        raise ValueError(f"Invalid price: {price_str}")
+    cleaned = re.sub(r"[^\d.]", "", cleaned)
     try:
         val = float(cleaned)
+        if val <= 0:
+            raise ValueError(f"Invalid price: {price_str}")
         return f"{val:.2f}"
-    except (ValueError, TypeError):
-        return "1.00"
+    except (ValueError, TypeError) as exc:
+        raise ValueError(f"Invalid price: {price_str}") from exc
 
 
 def get_category_allowed_condition_ids(category_id: str) -> list[str]:

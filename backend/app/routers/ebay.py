@@ -103,6 +103,26 @@ def push_listing_to_ebay(listing_id: int, category_id: str):
     if row["platform"] != "ebay":
         raise HTTPException(status_code=400, detail="This listing isn't targeted at eBay")
 
+    price = row["price"]
+    with get_connection() as conn:
+        vinted_row = conn.execute(
+            "SELECT price FROM vinted_items WHERE imported_listing_id = ?", (listing_id,)
+        ).fetchone()
+    if vinted_row is not None:
+        if not vinted_row["price"]:
+            raise HTTPException(status_code=400, detail="The linked Vinted item has no price")
+        price = vinted_row["price"]
+        if price != row["price"]:
+            with get_connection() as conn:
+                conn.execute(
+                    "UPDATE listings SET price = ?, updated_at = datetime('now') WHERE id = ?",
+                    (price, listing_id),
+                )
+    try:
+        ebay_client._clean_price(price)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid listing price: {price}") from exc
+
     # Check if there are local photos available directly or via linked Vinted item
     photo_items = json.loads(row["photo_items"] or "[]")
     
@@ -168,7 +188,7 @@ def push_listing_to_ebay(listing_id: int, category_id: str):
             image_urls=image_urls if image_urls else None,
             aspects=aspects if aspects else None,
         )
-        offer = ebay_client.create_offer(sku=sku, category_id=category_id, price=row["price"] or "")
+        offer = ebay_client.create_offer(sku=sku, category_id=category_id, price=price or "")
     except RuntimeError as exc:
         with get_connection() as conn:
             conn.execute(
