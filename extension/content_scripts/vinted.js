@@ -161,8 +161,8 @@ function scrapeVintedListings() {
       title = titleEl?.textContent?.trim() || anchor.textContent?.trim() || "";
     }
     if (!title) title = "Untitled Vinted item";
-    const priceMatch = (container.textContent || "").match(/[£$€]\s?\d+([.,]\d{2})?/);
-    const price = priceMatch ? priceMatch[0].replace(/[£$€]\s?/, "") : null;
+    const priceMatch = (container.textContent || "").match(/[£$€]?\s?\d+(?:[\.,]\d{2})?/);
+    const price = priceMatch ? priceMatch[0].replace(/[^0-9.,]/g, "") : null;
     items.push({ url: href, title: title.slice(0, 120), price, photo_url });
   });
   return items;

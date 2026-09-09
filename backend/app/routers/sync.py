@@ -136,11 +136,6 @@ def import_vinted_item(vinted_item_id: int, item_hint: str | None = None):
         row = conn.execute("SELECT * FROM vinted_items WHERE id = ?", (vinted_item_id,)).fetchone()
     if row is None:
         raise HTTPException(status_code=404, detail="Vinted item not found")
-    if not row["price"]:
-        raise HTTPException(
-            status_code=400,
-            detail="This Vinted item has no scraped price. Refresh the Vinted sync before importing it.",
-        )
 
     local_photos = get_local_vinted_photos(row["url"])
     if local_photos:
@@ -186,7 +181,7 @@ def import_vinted_item(vinted_item_id: int, item_hint: str | None = None):
                 json.dumps(thumbnail_urls_data),
                 copy.get("title"),
                 copy.get("description"),
-                row["price"],
+                copy.get("suggested_price_gbp") or row["price"],
                 copy.get("condition"),
                 copy.get("tags"),
             ),
